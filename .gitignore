@@ -1,0 +1,25 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Local vector database
+chroma_db/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Uploaded documents (keep folder, don't commit private docs)
+data/documents/*.pdf
+data/documents/*.txt
+data/documents/*.md
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
