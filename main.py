@@ -1,6 +1,7 @@
+
 from pathlib import Path
 import shutil
-import sys
+import logging
 
 from dotenv import load_dotenv
 from langchain_groq import ChatGroq
@@ -16,21 +17,29 @@ from retrieval import create_retriever
 from rag import create_prompt, ask_question
 from indexing import index_pdf
 
+from core.logging_config import setup_logging
 
+
+# Initialize logging
+setup_logging()
+logger = logging.getLogger(__name__)
+
+# Load environment variables
 load_dotenv()
 
 
 def initialize_rag():
     """Initialize the embedding model, vector store, retriever, and LLM."""
-    print("\nLoading embedding model...")
+
+    logger.info("Loading embedding model")
     embedding_model = load_embedding_model()
 
-    print("Connecting to vector database...")
+    logger.info("Connecting to vector database")
     vectorstore = create_vectorstore(embedding_model)
 
     retriever = create_retriever(vectorstore)
 
-    print("Initializing Groq LLM...")
+    logger.info("Initializing Groq LLM")
     llm = ChatGroq(
         model=LLM_MODEL_NAME,
         temperature=LLM_TEMPERATURE,
@@ -38,11 +47,14 @@ def initialize_rag():
 
     prompt_template = create_prompt()
 
+    logger.info("RAG components initialized successfully")
+
     return embedding_model, vectorstore, retriever, llm, prompt_template
 
 
 def choose_pdf():
     """Open a local file picker; fall back to asking for a file path."""
+
     try:
         import tkinter as tk
         from tkinter import filedialog
@@ -62,7 +74,10 @@ def choose_pdf():
             return Path(selected_file)
 
     except Exception:
-        pass
+        logger.warning(
+            "File picker unavailable. Falling back to manual file path.",
+            exc_info=True
+        )
 
     user_path = input(
         "\nEnter the full path to your PDF (or press Enter to cancel): "
@@ -85,10 +100,12 @@ def add_document(vectorstore):
 
     if not selected_pdf.exists():
         print("The selected file does not exist.")
+        logger.warning("Selected document does not exist: %s", selected_pdf)
         return
 
     if selected_pdf.suffix.lower() != ".pdf":
         print("Please select a PDF file.")
+        logger.warning("Unsupported document format: %s", selected_pdf.suffix)
         return
 
     DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -100,14 +117,24 @@ def add_document(vectorstore):
     try:
         if selected_pdf.resolve() != destination.resolve():
             shutil.copy2(selected_pdf, destination)
+
     except shutil.SameFileError:
         pass
+
+    logger.info("Selected document: %s", selected_pdf.name)
 
     print(f"\nSelected: {selected_pdf.name}")
     print("Indexing document. This may take a while for the first PDF...")
 
     try:
         result = index_pdf(destination, vectorstore)
+
+        logger.info(
+            "Document indexed successfully: %s | Pages: %s | Chunks: %s",
+            result["file_name"],
+            result["pages"],
+            result["chunks"],
+        )
 
         print("\n========== Indexing Complete ==========")
         print(f"File:   {result['file_name']}")
@@ -116,6 +143,7 @@ def add_document(vectorstore):
         print(f"Status: {result['status']}")
 
     except Exception as exc:
+        logger.exception("Document indexing failed")
         print(f"\nIndexing failed: {exc}")
 
 
@@ -130,12 +158,16 @@ def display_sources(sources):
 
 
 def main():
+
     if not Path(".env").exists():
+        logger.warning(".env file not found. GROQ_API_KEY may not be configured.")
         print("Warning: .env file not found. Make sure GROQ_API_KEY is configured.")
 
     try:
         _, vectorstore, retriever, llm, prompt_template = initialize_rag()
+
     except Exception as exc:
+        logger.exception("Application initialization failed")
         print(f"\nInitialization failed: {exc}")
         print("\nCheck your dependencies and .env configuration.")
         return
@@ -154,6 +186,8 @@ def main():
 
         if choice == "1":
             query = input("\nEnter your question: ")
+
+            logger.info("Processing user question")
 
             result = ask_question(
                 query=query,
@@ -174,10 +208,12 @@ def main():
             retriever = create_retriever(vectorstore)
 
         elif choice == "3":
+            logger.info("User exited DevDocs AI")
             print("\nThank you for using DevDocs AI!")
             break
 
         else:
+            logger.warning("Invalid menu choice entered")
             print("\nInvalid choice. Please select 1, 2, or 3.")
 
 

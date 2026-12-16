@@ -8,3 +8,4 @@ sentence-transformers
 pypdf
 langchain-groq
 python-dotenv
+pytest
