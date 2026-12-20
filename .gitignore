@@ -1,3 +1,4 @@
+
 # Secrets
 .env
 
@@ -9,6 +10,13 @@ venv/
 
 # Local vector database
 chroma_db/
+
+# Downloaded embedding models
+models/
+
+# Logs
+logs/
+*.log
 
 # Jupyter
 .ipynb_checkpoints/

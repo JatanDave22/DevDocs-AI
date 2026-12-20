@@ -1,0 +1,14 @@
+rm -rf chroma_db
+
+source .venv/bin/activate
+
+python main.py
+
+
+DevDocs AI – RAG testing questions
+No.	Question	Expected source
+1	What authentication header must TaskFlow API clients use, and what are the differences between HTTP 401 and 403 errors?	api_documentation.pdf
+2	What is the purpose of the project_members table, and how does it represent the relationship between users and projects?	database_guide.md
+3	What steps should be followed to deploy TaskFlow, from preparing the Python environment to verifying that the application is running correctly?	deployment_notes.txt
+4	How does TaskFlow handle task archival at the API level, and how is that archival represented in the PostgreSQL database?	api_documentation.pdf + database_guide.md
+5	Explain how a TaskFlow deployment should securely configure API authentication and database credentials, store secrets, and prevent sensitive credentials from being exposed.	All three documents

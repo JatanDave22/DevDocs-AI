@@ -3,7 +3,6 @@ from pathlib import Path
 import shutil
 import logging
 
-from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 
 from config import (
@@ -15,7 +14,7 @@ from embeddings import load_embedding_model
 from vectorstore import create_vectorstore
 from retrieval import create_retriever
 from rag import create_prompt, ask_question
-from indexing import index_pdf
+from indexing import index_documents
 
 from core.logging_config import setup_logging
 
@@ -23,9 +22,6 @@ from core.logging_config import setup_logging
 # Initialize logging
 setup_logging()
 logger = logging.getLogger(__name__)
-
-# Load environment variables
-load_dotenv()
 
 
 def initialize_rag():
@@ -52,8 +48,8 @@ def initialize_rag():
     return embedding_model, vectorstore, retriever, llm, prompt_template
 
 
-def choose_pdf():
-    """Open a local file picker; fall back to asking for a file path."""
+def choose_documents():
+    """Open a file picker to select multiple supported documents."""
 
     try:
         import tkinter as tk
@@ -63,88 +59,119 @@ def choose_pdf():
         root.withdraw()
         root.attributes("-topmost", True)
 
-        selected_file = filedialog.askopenfilename(
-            title="Select a PDF to index",
-            filetypes=[("PDF files", "*.pdf"), ("All files", "*.*")],
+        selected_files = filedialog.askopenfilenames(
+            title="Select documents to index",
+            filetypes=[
+                ("Supported documents", "*.pdf *.txt *.md"),
+                ("PDF files", "*.pdf"),
+                ("Text files", "*.txt"),
+                ("Markdown files", "*.md"),
+                ("All files", "*.*"),
+            ],
         )
 
         root.destroy()
 
-        if selected_file:
-            return Path(selected_file)
+        if selected_files:
+            return [Path(file) for file in selected_files]
 
     except Exception:
         logger.warning(
-            "File picker unavailable. Falling back to manual file path.",
-            exc_info=True
+            "File picker unavailable. Falling back to manual file paths.",
+            exc_info=True,
         )
 
-    user_path = input(
-        "\nEnter the full path to your PDF (or press Enter to cancel): "
-    ).strip().strip('"')
+    user_paths = input(
+        "\nEnter document paths separated by commas "
+        "(or press Enter to cancel): "
+    ).strip()
 
-    if not user_path:
-        return None
+    if not user_paths:
+        return []
 
-    return Path(user_path)
+    return [
+        Path(path.strip().strip('"'))
+        for path in user_paths.split(",")
+        if path.strip()
+    ]
 
 
-def add_document(vectorstore):
-    print("\n========== Upload / Add Document ==========")
+def add_documents(vectorstore):
+    """Copy and index multiple supported documents."""
 
-    selected_pdf = choose_pdf()
+    print("\n========== Upload / Add Documents ==========")
 
-    if selected_pdf is None:
-        print("No file selected.")
-        return
+    selected_files = choose_documents()
 
-    if not selected_pdf.exists():
-        print("The selected file does not exist.")
-        logger.warning("Selected document does not exist: %s", selected_pdf)
-        return
-
-    if selected_pdf.suffix.lower() != ".pdf":
-        print("Please select a PDF file.")
-        logger.warning("Unsupported document format: %s", selected_pdf.suffix)
+    if not selected_files:
+        print("No documents selected.")
         return
 
     DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    destination = DOCUMENTS_DIR / selected_pdf.name
+    documents_to_index = []
 
-    # Copy the user's selected file into the project's documents folder.
-    # If source and destination are already the same, do nothing.
+    # Validate and copy selected documents
+    for selected_file in selected_files:
+
+        if not selected_file.exists() or not selected_file.is_file():
+            print(f"Skipping invalid file: {selected_file}")
+            logger.warning("Invalid file selected: %s", selected_file)
+            continue
+
+        if selected_file.suffix.lower() not in {".pdf", ".txt", ".md"}:
+            print(f"Skipping unsupported file: {selected_file.name}")
+            logger.warning(
+                "Unsupported document format: %s",
+                selected_file.suffix,
+            )
+            continue
+
+        destination = DOCUMENTS_DIR / selected_file.name
+
+        try:
+            # Avoid copying a file onto itself
+            if selected_file.resolve() != destination.resolve():
+                shutil.copy2(selected_file, destination)
+
+            documents_to_index.append(destination)
+
+        except Exception:
+            logger.exception(
+                "Failed to copy document: %s",
+                selected_file.name,
+            )
+            print(f"Failed to copy: {selected_file.name}")
+
+    if not documents_to_index:
+        print("No valid documents available for indexing.")
+        return
+
+    print(f"\nSelected {len(documents_to_index)} document(s).")
+    print("Starting indexing...")
+
     try:
-        if selected_pdf.resolve() != destination.resolve():
-            shutil.copy2(selected_pdf, destination)
-
-    except shutil.SameFileError:
-        pass
-
-    logger.info("Selected document: %s", selected_pdf.name)
-
-    print(f"\nSelected: {selected_pdf.name}")
-    print("Indexing document. This may take a while for the first PDF...")
-
-    try:
-        result = index_pdf(destination, vectorstore)
-
-        logger.info(
-            "Document indexed successfully: %s | Pages: %s | Chunks: %s",
-            result["file_name"],
-            result["pages"],
-            result["chunks"],
+        results = index_documents(
+            documents_to_index,
+            vectorstore,
         )
 
-        print("\n========== Indexing Complete ==========")
-        print(f"File:   {result['file_name']}")
-        print(f"Pages:  {result['pages']}")
-        print(f"Chunks: {result['chunks']}")
-        print(f"Status: {result['status']}")
+        print("\n========== Indexing Results ==========")
 
-    except Exception as exc:
-        logger.exception("Document indexing failed")
-        print(f"\nIndexing failed: {exc}")
+        for result in results:
+            print(f"\nFile:   {result['file_name']}")
+            print(f"Chunks: {result['chunks']}")
+            print(f"Status: {result['status']}")
+
+        logger.info(
+            "Completed indexing operation for %d documents",
+            len(results),
+        )
+
+    except Exception:
+        logger.exception("Multi-document indexing failed")
+        print("\nAn error occurred during document indexing.")
+
 
 
 def display_sources(sources):
@@ -153,22 +180,34 @@ def display_sources(sources):
         return
 
     print("\nSources:")
+
     for source in sources:
-        print(f"- {source['source']} | Page {source['page']}")
+        reference = source.get(
+            "reference",
+            f"Page {source.get('page', 'Unknown')}",
+        )
+
+        print(f"- {source['source']} | {reference}")
+
 
 
 def main():
 
     if not Path(".env").exists():
-        logger.warning(".env file not found. GROQ_API_KEY may not be configured.")
-        print("Warning: .env file not found. Make sure GROQ_API_KEY is configured.")
+        logger.warning(
+            ".env file not found. GROQ_API_KEY may not be configured."
+        )
+        print(
+            "Warning: .env file not found. "
+            "Make sure GROQ_API_KEY is configured."
+        )
 
     try:
         _, vectorstore, retriever, llm, prompt_template = initialize_rag()
 
-    except Exception as exc:
+    except Exception:
         logger.exception("Application initialization failed")
-        print(f"\nInitialization failed: {exc}")
+        print("\nInitialization failed.")
         print("\nCheck your dependencies and .env configuration.")
         return
 
@@ -179,12 +218,13 @@ def main():
     while True:
         print("\nChoose an option:")
         print("1. Ask a question")
-        print("2. Add / index a PDF")
+        print("2. Add / index documents")
         print("3. Exit")
 
         choice = input("\nYour choice: ").strip()
 
         if choice == "1":
+
             query = input("\nEnter your question: ")
 
             logger.info("Processing user question")
@@ -198,21 +238,24 @@ def main():
 
             print("\n========== Answer ==========")
             print(result["answer"])
+
             display_sources(result["sources"])
 
         elif choice == "2":
-            add_document(vectorstore)
 
-            # Refresh retriever after indexing so the next question
-            # searches the updated collection.
+            add_documents(vectorstore)
+
+            # Refresh retriever after indexing
             retriever = create_retriever(vectorstore)
 
         elif choice == "3":
+
             logger.info("User exited DevDocs AI")
             print("\nThank you for using DevDocs AI!")
             break
 
         else:
+
             logger.warning("Invalid menu choice entered")
             print("\nInvalid choice. Please select 1, 2, or 3.")
 
