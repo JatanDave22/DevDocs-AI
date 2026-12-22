@@ -6,15 +6,23 @@ import logging
 from langchain_groq import ChatGroq
 
 from config import (
+    PROJECT_DIR,
     DOCUMENTS_DIR,
     LLM_MODEL_NAME,
     LLM_TEMPERATURE,
 )
+
 from embeddings import load_embedding_model
 from vectorstore import create_vectorstore
 from retrieval import create_retriever
 from rag import create_prompt, ask_question
-from indexing import index_documents
+
+from indexing import (
+    index_documents,
+    delete_indexed_document,
+)
+
+from document_manager import load_document_registry
 
 from core.logging_config import setup_logging
 
@@ -25,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 def initialize_rag():
-    """Initialize the embedding model, vector store, retriever, and LLM."""
+    """Initialize all components required by the RAG pipeline."""
 
     logger.info("Loading embedding model")
     embedding_model = load_embedding_model()
@@ -33,12 +41,16 @@ def initialize_rag():
     logger.info("Connecting to vector database")
     vectorstore = create_vectorstore(embedding_model)
 
-    retriever = create_retriever(vectorstore)
-
     logger.info("Initializing Groq LLM")
     llm = ChatGroq(
         model=LLM_MODEL_NAME,
         temperature=LLM_TEMPERATURE,
+    )
+
+    logger.info("Initializing advanced retriever")
+    retriever = create_retriever(
+        vectorstore=vectorstore,
+        llm=llm,
     )
 
     prompt_template = create_prompt()
@@ -48,49 +60,37 @@ def initialize_rag():
     return embedding_model, vectorstore, retriever, llm, prompt_template
 
 
+def refresh_retriever(vectorstore, llm):
+    """
+    Rebuild the retriever after the vector database changes.
+
+    This refreshes the BM25 document snapshot used by hybrid retrieval.
+    """
+
+    logger.info("Refreshing advanced retriever")
+
+    return create_retriever(
+        vectorstore=vectorstore,
+        llm=llm,
+    )
+
+
 def choose_documents():
-    """Open a file picker to select multiple supported documents."""
+    """Get multiple document paths from the terminal."""
 
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
-
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-
-        selected_files = filedialog.askopenfilenames(
-            title="Select documents to index",
-            filetypes=[
-                ("Supported documents", "*.pdf *.txt *.md"),
-                ("PDF files", "*.pdf"),
-                ("Text files", "*.txt"),
-                ("Markdown files", "*.md"),
-                ("All files", "*.*"),
-            ],
-        )
-
-        root.destroy()
-
-        if selected_files:
-            return [Path(file) for file in selected_files]
-
-    except Exception:
-        logger.warning(
-            "File picker unavailable. Falling back to manual file paths.",
-            exc_info=True,
-        )
+    print("\nEnter the full paths of documents.")
+    print("Separate multiple paths using commas.")
+    print("Supported formats: PDF, TXT, MD")
 
     user_paths = input(
-        "\nEnter document paths separated by commas "
-        "(or press Enter to cancel): "
+        "\nDocument paths (or press Enter to cancel): "
     ).strip()
 
     if not user_paths:
         return []
 
     return [
-        Path(path.strip().strip('"'))
+        Path(path.strip().strip('"').strip("'"))
         for path in user_paths.split(",")
         if path.strip()
     ]
@@ -105,13 +105,12 @@ def add_documents(vectorstore):
 
     if not selected_files:
         print("No documents selected.")
-        return
+        return False
 
     DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
 
     documents_to_index = []
 
-    # Validate and copy selected documents
     for selected_file in selected_files:
 
         if not selected_file.exists() or not selected_file.is_file():
@@ -121,16 +120,11 @@ def add_documents(vectorstore):
 
         if selected_file.suffix.lower() not in {".pdf", ".txt", ".md"}:
             print(f"Skipping unsupported file: {selected_file.name}")
-            logger.warning(
-                "Unsupported document format: %s",
-                selected_file.suffix,
-            )
             continue
 
         destination = DOCUMENTS_DIR / selected_file.name
 
         try:
-            # Avoid copying a file onto itself
             if selected_file.resolve() != destination.resolve():
                 shutil.copy2(selected_file, destination)
 
@@ -145,7 +139,7 @@ def add_documents(vectorstore):
 
     if not documents_to_index:
         print("No valid documents available for indexing.")
-        return
+        return False
 
     print(f"\nSelected {len(documents_to_index)} document(s).")
     print("Starting indexing...")
@@ -163,18 +157,131 @@ def add_documents(vectorstore):
             print(f"Chunks: {result['chunks']}")
             print(f"Status: {result['status']}")
 
+            if result["status"] == "duplicate":
+                print(f"Duplicate of: {result['duplicate_of']}")
+
         logger.info(
             "Completed indexing operation for %d documents",
             len(results),
         )
 
+        return True
+
     except Exception:
         logger.exception("Multi-document indexing failed")
         print("\nAn error occurred during document indexing.")
+        return False
 
+
+def view_indexed_documents():
+    """Display all documents currently registered as indexed."""
+
+    print("\n========== Indexed Documents ==========")
+
+    try:
+        registry = load_document_registry()
+
+        if not registry:
+            print("No indexed documents found.")
+            return
+
+        for index, (document_id, details) in enumerate(
+            registry.items(),
+            start=1,
+        ):
+            print(f"\n{index}. {details.get('file_name', 'Unknown')}")
+            print(f"   Format: {details.get('file_type', 'Unknown')}")
+            print(f"   Chunks: {details.get('chunk_count', 0)}")
+            print(f"   Document ID: {document_id[:12]}...")
+
+        print(f"\nTotal indexed documents: {len(registry)}")
+
+    except Exception:
+        logger.exception("Failed to load document registry")
+        print("Could not retrieve indexed documents.")
+
+
+def delete_document(vectorstore):
+    """Allow the user to delete an indexed document."""
+
+    print("\n========== Delete Indexed Document ==========")
+
+    try:
+        registry = load_document_registry()
+
+        if not registry:
+            print("No indexed documents available for deletion.")
+            return False
+
+        documents = list(registry.items())
+
+        for index, (document_id, details) in enumerate(
+            documents,
+            start=1,
+        ):
+            print(
+                f"{index}. {details.get('file_name', 'Unknown')} "
+                f"({details.get('chunk_count', 0)} chunks)"
+            )
+
+        choice = input(
+            "\nEnter the document number to delete "
+            "(or 0 to cancel): "
+        ).strip()
+
+        if not choice.isdigit():
+            print("Invalid input.")
+            return False
+
+        choice = int(choice)
+
+        if choice == 0:
+            print("Deletion cancelled.")
+            return False
+
+        if choice < 1 or choice > len(documents):
+            print("Invalid document number.")
+            return False
+
+        document_id, details = documents[choice - 1]
+        filename = details.get("file_name", "Unknown")
+
+        confirmation = input(
+            f"\nAre you sure you want to delete '{filename}'? (y/n): "
+        ).strip().lower()
+
+        if confirmation != "y":
+            print("Deletion cancelled.")
+            return False
+
+        result = delete_indexed_document(
+            document_id,
+            vectorstore,
+        )
+
+        if result["status"] == "deleted":
+            print(f"\nSuccessfully deleted: {filename}")
+            print(f"Chunks deleted: {result['chunks_deleted']}")
+
+            logger.info(
+                "Document deleted through management menu: %s",
+                filename,
+            )
+
+            return True
+
+        print("Document was not found.")
+        return False
+
+    except Exception:
+        logger.exception("Document deletion failed")
+        print("\nAn error occurred while deleting the document.")
+        return False
 
 
 def display_sources(sources):
+    """Display sources returned by the RAG pipeline."""
+
     if not sources:
         print("No sources returned.")
         return
@@ -190,10 +297,11 @@ def display_sources(sources):
         print(f"- {source['source']} | {reference}")
 
 
-
 def main():
 
-    if not Path(".env").exists():
+    env_file = PROJECT_DIR / ".env"
+
+    if not env_file.exists():
         logger.warning(
             ".env file not found. GROQ_API_KEY may not be configured."
         )
@@ -203,7 +311,13 @@ def main():
         )
 
     try:
-        _, vectorstore, retriever, llm, prompt_template = initialize_rag()
+        (
+            _,
+            vectorstore,
+            retriever,
+            llm,
+            prompt_template,
+        ) = initialize_rag()
 
     except Exception:
         logger.exception("Application initialization failed")
@@ -216,10 +330,13 @@ def main():
     print("========================================")
 
     while True:
+
         print("\nChoose an option:")
         print("1. Ask a question")
         print("2. Add / index documents")
-        print("3. Exit")
+        print("3. View indexed documents")
+        print("4. Delete an indexed document")
+        print("5. Exit")
 
         choice = input("\nYour choice: ").strip()
 
@@ -229,26 +346,62 @@ def main():
 
             logger.info("Processing user question")
 
-            result = ask_question(
-                query=query,
-                retriever=retriever,
-                llm=llm,
-                prompt_template=prompt_template,
-            )
+            try:
+                result = ask_question(
+                    query=query,
+                    retriever=retriever,
+                    llm=llm,
+                    prompt_template=prompt_template,
+                )
 
-            print("\n========== Answer ==========")
-            print(result["answer"])
+                print("\n========== Answer ==========")
+                print(result["answer"])
 
-            display_sources(result["sources"])
+                display_sources(result["sources"])
+
+            except Exception:
+                logger.exception("Question processing failed")
+                print("\nAn error occurred while processing your question.")
 
         elif choice == "2":
 
-            add_documents(vectorstore)
+            indexing_completed = add_documents(vectorstore)
 
-            # Refresh retriever after indexing
-            retriever = create_retriever(vectorstore)
+            if indexing_completed:
+                try:
+                    retriever = refresh_retriever(vectorstore, llm)
+                    print("\nRetriever refreshed successfully.")
+
+                except Exception:
+                    logger.exception("Failed to refresh retriever")
+                    print(
+                        "\nDocuments were processed, but the retriever "
+                        "could not be refreshed. Restart the application "
+                        "before asking questions."
+                    )
 
         elif choice == "3":
+
+            view_indexed_documents()
+
+        elif choice == "4":
+
+            deletion_completed = delete_document(vectorstore)
+
+            if deletion_completed:
+                try:
+                    retriever = refresh_retriever(vectorstore, llm)
+                    print("\nRetriever refreshed successfully.")
+
+                except Exception:
+                    logger.exception("Failed to refresh retriever")
+                    print(
+                        "\nDocument deletion completed, but the retriever "
+                        "could not be refreshed. Restart the application "
+                        "before asking questions."
+                    )
+
+        elif choice == "5":
 
             logger.info("User exited DevDocs AI")
             print("\nThank you for using DevDocs AI!")
@@ -257,7 +410,7 @@ def main():
         else:
 
             logger.warning("Invalid menu choice entered")
-            print("\nInvalid choice. Please select 1, 2, or 3.")
+            print("\nInvalid choice. Please select 1, 2, 3, 4, or 5.")
 
 
 if __name__ == "__main__":

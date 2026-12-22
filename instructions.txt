@@ -12,3 +12,10 @@ No.	Question	Expected source
 3	What steps should be followed to deploy TaskFlow, from preparing the Python environment to verifying that the application is running correctly?	deployment_notes.txt
 4	How does TaskFlow handle task archival at the API level, and how is that archival represented in the PostgreSQL database?	api_documentation.pdf + database_guide.md
 5	Explain how a TaskFlow deployment should securely configure API authentication and database credentials, store secrets, and prevent sensitive credentials from being exposed.	All three documents
+
+
+
+simplify logics
+check which method is better
+shorten the code
+remove compress documents

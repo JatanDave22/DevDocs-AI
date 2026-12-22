@@ -3,7 +3,11 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from config import CHUNK_SIZE, CHUNK_OVERLAP
 
 
-def split_documents(documents, chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP):
+def split_documents(
+    documents,
+    chunk_size=CHUNK_SIZE,
+    chunk_overlap=CHUNK_OVERLAP,
+):
     """Split documents into chunks and assign chunk indices."""
 
     splitter = RecursiveCharacterTextSplitter(
@@ -14,18 +18,22 @@ def split_documents(documents, chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLA
 
     chunks = splitter.split_documents(documents)
 
-    # Assign sequential chunk indices separately for each source file
+    # Assign sequential chunk indices separately for each document
     chunk_counts = {}
 
     for chunk in chunks:
-        source_file = chunk.metadata.get(
-            "source_file",
-            chunk.metadata.get("source", "unknown"),
+
+        document_key = chunk.metadata.get(
+            "document_id",
+            chunk.metadata.get(
+                "source_file",
+                chunk.metadata.get("source", "unknown"),
+            ),
         )
 
-        chunk_index = chunk_counts.get(source_file, 0) + 1
+        chunk_index = chunk_counts.get(document_key, 0) + 1
 
         chunk.metadata["chunk_index"] = chunk_index
-        chunk_counts[source_file] = chunk_index
+        chunk_counts[document_key] = chunk_index
 
     return chunks
