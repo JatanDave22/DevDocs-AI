@@ -4,6 +4,13 @@ import logging
 from langchain_core.prompts import ChatPromptTemplate
 
 from retrieval import retrieve_documents
+from evaluation import (
+    evaluate_retrieval,
+    evaluate_answer_relevance,
+    evaluate_faithfulness,
+)
+from config import MAX_CONTEXT_TOKENS
+
 from core.exceptions import RetrievalError
 
 
@@ -149,7 +156,6 @@ def _get_document_reference(metadata):
 
     file_type = metadata.get("file_type", "").lower()
 
-    # PDF documents use page numbers
     if file_type == "pdf":
 
         page = metadata.get("page_label")
@@ -163,7 +169,6 @@ def _get_document_reference(metadata):
         if page is not None:
             return f"Page {page}"
 
-    # TXT and Markdown documents use chunk indices
     chunk_index = metadata.get("chunk_index")
 
     if chunk_index is not None:
@@ -181,7 +186,7 @@ def _build_context(documents):
 
     context_parts = []
 
-    for document in documents:
+    for i, document in enumerate(documents, start=1):
 
         metadata = document.metadata
 
@@ -193,12 +198,43 @@ def _build_context(documents):
         reference = _get_document_reference(metadata)
 
         context_parts.append(
+            f"Chunk {i}\n"
             f"Source: {filename}\n"
             f"Reference: {reference}\n"
             f"Content:\n{document.page_content}\n"
         )
 
     return "\n---\n".join(context_parts)
+
+
+def _manage_context_tokens(documents):
+    """
+    Limit the context using an approximate token budget.
+
+    Approximately 4 characters are treated as one token.
+    """
+
+    max_characters = MAX_CONTEXT_TOKENS * 4
+
+    selected_documents = []
+    current_context = ""
+
+    for document in documents:
+
+        candidate_documents = selected_documents + [document]
+        candidate_context = _build_context(candidate_documents)
+
+        if len(candidate_context) > max_characters:
+            logger.warning(
+                "Context token budget reached. "
+                "Remaining retrieved chunks were excluded."
+            )
+            break
+
+        selected_documents.append(document)
+        current_context = candidate_context
+
+    return selected_documents, current_context
 
 
 # --------------------------------------------------
@@ -257,6 +293,29 @@ def _extract_response_text(response):
 
 
 # --------------------------------------------------
+# Response validation
+# --------------------------------------------------
+
+def _validate_response(answer):
+    """Perform basic validation of the generated answer."""
+
+    if not isinstance(answer, str):
+        return False
+
+    if not answer.strip():
+        return False
+
+    if answer.strip().lower() in (
+        "none",
+        "null",
+        "n/a",
+    ):
+        return False
+
+    return True
+
+
+# --------------------------------------------------
 # Main RAG question-answering pipeline
 # --------------------------------------------------
 
@@ -269,7 +328,7 @@ def ask_question(
 ):
     """
     Retrieve relevant context, generate a grounded answer,
-    and return the answer with its source references.
+    evaluate the result and return source references.
     """
 
     if not isinstance(query, str) or not query.strip():
@@ -277,6 +336,7 @@ def ask_question(
         return {
             "answer": "Please enter a question.",
             "sources": [],
+            "evaluation": None,
         }
 
     query = query.strip()
@@ -286,6 +346,7 @@ def ask_question(
         logger.info("Processing RAG question")
 
         # Step 1: Retrieve relevant documents
+
         documents = retrieve_documents(
             retriever,
             query,
@@ -302,36 +363,97 @@ def ask_question(
                     "in the provided documentation."
                 ),
                 "sources": [],
+                "evaluation": None,
             }
 
-        # Step 2: Build context
-        context = _build_context(documents)
+        # Step 2: Evaluate retrieval relevance
 
-        # Step 3: Collect source information
+        retrieval_evaluation = evaluate_retrieval(
+            query,
+            documents,
+            llm,
+        )
+
+        # Step 3: Manage context token budget
+
+        documents, context = _manage_context_tokens(documents)
+
+        if not documents:
+
+            logger.warning(
+                "No retrieved documents fit within the context budget"
+            )
+
+            return {
+                "answer": (
+                    "The retrieved documentation exceeds "
+                    "the available context budget."
+                ),
+                "sources": [],
+                "evaluation": {
+                    "retrieval_relevance": retrieval_evaluation,
+                    "answer_relevance": None,
+                    "faithfulness": None,
+                },
+            }
+
+        # Step 4: Collect source information
+
         sources = _collect_sources(documents)
 
-        # Step 4: Create prompt
+        # Step 5: Create prompt
+
         prompt = prompt_template.invoke({
             "context": context,
             "question": query,
         })
 
-        # Step 5: Generate grounded answer
+        # Step 6: Generate grounded answer
+
         response = llm.invoke(prompt)
 
         answer = _extract_response_text(response)
 
-        if not answer:
+        # Step 7: Validate generated response
 
-            logger.warning("LLM returned an empty answer")
+        if not _validate_response(answer):
+
+            logger.warning("LLM returned an invalid or empty answer")
 
             return {
                 "answer": (
-                    "I couldn't generate an answer from "
+                    "I couldn't generate a valid answer from "
                     "the retrieved documentation."
                 ),
                 "sources": sources,
+                "evaluation": {
+                    "retrieval_relevance": retrieval_evaluation,
+                    "answer_relevance": None,
+                    "faithfulness": None,
+                },
             }
+
+        # Step 8: Evaluate answer relevance
+
+        answer_relevance = evaluate_answer_relevance(
+            query,
+            answer,
+            llm,
+        )
+
+        # Step 9: Evaluate faithfulness
+
+        faithfulness = evaluate_faithfulness(
+            answer,
+            context,
+            llm,
+        )
+
+        evaluation = {
+            "retrieval_relevance": retrieval_evaluation,
+            "answer_relevance": answer_relevance,
+            "faithfulness": faithfulness,
+        }
 
         logger.info(
             "Answer generated successfully | Sources: %d",
@@ -341,6 +463,7 @@ def ask_question(
         return {
             "answer": answer,
             "sources": sources,
+            "evaluation": evaluation,
         }
 
     except RetrievalError:
@@ -353,6 +476,7 @@ def ask_question(
                 "Please try again."
             ),
             "sources": [],
+            "evaluation": None,
         }
 
     except Exception:
@@ -365,4 +489,5 @@ def ask_question(
                 "the answer. Please try again."
             ),
             "sources": [],
+            "evaluation": None,
         }

@@ -60,8 +60,6 @@ CANDIDATE_K = int(os.getenv("CANDIDATE_K", 20))
 # Reciprocal Rank Fusion constant
 RRF_CONSTANT = int(os.getenv("RRF_CONSTANT", 60))
 
-
-
 # Cross-encoder reranking model
 RERANKER_MODEL_NAME = os.getenv(
     "RERANKER_MODEL_NAME",
@@ -80,6 +78,21 @@ LLM_MODEL_NAME = os.getenv(
 
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", 0))
 
+
+# --------------------------------------------------
+# Evaluation configuration
+# --------------------------------------------------
+
+# Enable or disable RAG evaluation
+EVALUATION_ENABLED = (
+    os.getenv("EVALUATION_ENABLED", "true").lower()
+    in ("true", "1", "yes")
+)
+
+
+MAX_CONTEXT_TOKENS = int(
+    os.getenv("MAX_CONTEXT_TOKENS", "4000")
+)
 
 # --------------------------------------------------
 # Configuration validation
@@ -103,7 +116,6 @@ if CANDIDATE_K < RETRIEVAL_K:
 
 if RRF_CONSTANT <= 0:
     raise ValueError("RRF_CONSTANT must be greater than 0")
-
 
 if not RERANKER_MODEL_NAME.strip():
     raise ValueError("RERANKER_MODEL_NAME cannot be empty")

@@ -32,6 +32,10 @@ setup_logging()
 logger = logging.getLogger(__name__)
 
 
+# --------------------------------------------------
+# RAG initialization
+# --------------------------------------------------
+
 def initialize_rag():
     """Initialize all components required by the RAG pipeline."""
 
@@ -60,6 +64,10 @@ def initialize_rag():
     return embedding_model, vectorstore, retriever, llm, prompt_template
 
 
+# --------------------------------------------------
+# Retriever refresh
+# --------------------------------------------------
+
 def refresh_retriever(vectorstore, llm):
     """
     Rebuild the retriever after the vector database changes.
@@ -74,6 +82,10 @@ def refresh_retriever(vectorstore, llm):
         llm=llm,
     )
 
+
+# --------------------------------------------------
+# Document selection
+# --------------------------------------------------
 
 def choose_documents():
     """Get multiple document paths from the terminal."""
@@ -95,6 +107,10 @@ def choose_documents():
         if path.strip()
     ]
 
+
+# --------------------------------------------------
+# Add / index documents
+# --------------------------------------------------
 
 def add_documents(vectorstore):
     """Copy and index multiple supported documents."""
@@ -173,6 +189,10 @@ def add_documents(vectorstore):
         return False
 
 
+# --------------------------------------------------
+# View indexed documents
+# --------------------------------------------------
+
 def view_indexed_documents():
     """Display all documents currently registered as indexed."""
 
@@ -200,6 +220,10 @@ def view_indexed_documents():
         logger.exception("Failed to load document registry")
         print("Could not retrieve indexed documents.")
 
+
+# --------------------------------------------------
+# Delete indexed document
+# --------------------------------------------------
 
 def delete_document(vectorstore):
     """Allow the user to delete an indexed document."""
@@ -279,6 +303,10 @@ def delete_document(vectorstore):
         return False
 
 
+# --------------------------------------------------
+# Display sources
+# --------------------------------------------------
+
 def display_sources(sources):
     """Display sources returned by the RAG pipeline."""
 
@@ -296,6 +324,112 @@ def display_sources(sources):
 
         print(f"- {source['source']} | {reference}")
 
+
+# --------------------------------------------------
+# Display evaluation results
+# --------------------------------------------------
+
+def display_evaluation(evaluation):
+    """Display retrieval, answer relevance and faithfulness results."""
+
+    print("\n========== Evaluation Results ==========")
+
+    if evaluation is None:
+        print("Evaluation was disabled or could not be performed.")
+        return
+
+    # Retrieval relevance
+
+    retrieval = evaluation.get("retrieval_relevance")
+
+    print("\n1. Retrieval Relevance")
+
+    if retrieval is None:
+        print("   Not available.")
+
+    elif retrieval.get("relevance_score") is None:
+        print("   Evaluation failed.")
+
+    else:
+        print(
+            f"   Score: {retrieval['relevance_score']}%"
+        )
+        print(
+            f"   Relevant chunks: "
+            f"{retrieval['relevant_chunks']}/"
+            f"{retrieval['total_chunks']}"
+        )
+
+    # Answer relevance
+
+    answer_relevance = evaluation.get("answer_relevance")
+
+    print("\n2. Answer Relevance")
+
+    if answer_relevance is None:
+        print("   Not available.")
+
+    elif answer_relevance.get("score") is None:
+        print("   Evaluation failed.")
+
+    else:
+        print(f"   Score: {answer_relevance['score']}/100")
+        print(f"   Reason: {answer_relevance['reason']}")
+
+        missing_aspects = answer_relevance.get(
+            "missing_aspects", []
+        )
+
+        if missing_aspects:
+            print("   Missing aspects:")
+
+            for aspect in missing_aspects:
+                print(f"   - {aspect}")
+        else:
+            print("   No important missing aspects identified.")
+
+    # Faithfulness
+
+    faithfulness = evaluation.get("faithfulness")
+
+    print("\n3. Faithfulness")
+
+    if faithfulness is None:
+        print("   Not available.")
+
+    elif faithfulness.get("score") is None:
+        print("   Evaluation failed.")
+
+    else:
+        print(f"   Score: {faithfulness['score']}/100")
+        print(f"   Reason: {faithfulness['reason']}")
+
+        unsupported_claims = faithfulness.get(
+            "unsupported_claims", []
+        )
+
+        if unsupported_claims:
+            print("   Unsupported claims:")
+
+            for claim in unsupported_claims:
+                print(f"\n   - Claim: {claim['claim']}")
+                print(
+                    f"     Supporting chunks: "
+                    f"{claim['supporting_chunks']}"
+                )
+                print(
+                    f"     Explanation: {claim['explanation']}"
+                )
+
+        else:
+            print("   No unsupported claims identified.")
+
+    print("\n========================================")
+
+
+# --------------------------------------------------
+# Main application
+# --------------------------------------------------
 
 def main():
 
@@ -358,6 +492,10 @@ def main():
                 print(result["answer"])
 
                 display_sources(result["sources"])
+
+                display_evaluation(
+                    result.get("evaluation")
+                )
 
             except Exception:
                 logger.exception("Question processing failed")
