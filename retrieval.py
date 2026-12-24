@@ -217,7 +217,10 @@ User question:
                 for document in fused_results
             ]
 
-            rerank_scores = self.reranker.predict(pairs)
+            rerank_scores = self.reranker.predict(
+            pairs,
+            show_progress_bar=False,
+            )
 
             reranked_results = [
                 document

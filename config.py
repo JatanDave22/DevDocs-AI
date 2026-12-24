@@ -1,4 +1,3 @@
-
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -34,6 +33,11 @@ CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", 100))
 EMBEDDING_MODEL_NAME = os.getenv(
     "EMBEDDING_MODEL_NAME",
     "sentence-transformers/all-MiniLM-L6-v2"
+)
+
+# Number of texts processed in one embedding batch
+EMBEDDING_BATCH_SIZE = int(
+    os.getenv("EMBEDDING_BATCH_SIZE", 32)
 )
 
 
@@ -78,6 +82,12 @@ LLM_MODEL_NAME = os.getenv(
 
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", 0))
 
+# Enable or disable LLM streaming
+STREAMING_ENABLED = (
+    os.getenv("STREAMING_ENABLED", "true").lower()
+    in ("true", "1", "yes")
+)
+
 
 # --------------------------------------------------
 # Evaluation configuration
@@ -89,10 +99,10 @@ EVALUATION_ENABLED = (
     in ("true", "1", "yes")
 )
 
-
 MAX_CONTEXT_TOKENS = int(
     os.getenv("MAX_CONTEXT_TOKENS", "4000")
 )
+
 
 # --------------------------------------------------
 # Configuration validation
@@ -104,6 +114,11 @@ if CHUNK_SIZE <= 0:
 if CHUNK_OVERLAP < 0 or CHUNK_OVERLAP >= CHUNK_SIZE:
     raise ValueError(
         "CHUNK_OVERLAP must be >= 0 and smaller than CHUNK_SIZE"
+    )
+
+if EMBEDDING_BATCH_SIZE <= 0:
+    raise ValueError(
+        "EMBEDDING_BATCH_SIZE must be greater than 0"
     )
 
 if RETRIEVAL_K <= 0:
@@ -119,6 +134,9 @@ if RRF_CONSTANT <= 0:
 
 if not RERANKER_MODEL_NAME.strip():
     raise ValueError("RERANKER_MODEL_NAME cannot be empty")
+
+if not LLM_MODEL_NAME.strip():
+    raise ValueError("LLM_MODEL_NAME cannot be empty")
 
 if not 0 <= LLM_TEMPERATURE <= 2:
     raise ValueError("LLM_TEMPERATURE must be between 0 and 2")

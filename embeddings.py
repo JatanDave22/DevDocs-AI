@@ -1,9 +1,8 @@
-
 import logging
 import time
-from pathlib import Path
 
-from config import PROJECT_DIR
+from config import PROJECT_DIR, EMBEDDING_BATCH_SIZE
+from embeddings_cache import CachedEmbeddings
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +34,7 @@ def load_embedding_model():
         },
         encode_kwargs={
             "normalize_embeddings": True,
+            "batch_size": EMBEDDING_BATCH_SIZE,
         },
     )
 
@@ -43,9 +43,21 @@ def load_embedding_model():
         time.perf_counter() - model_start,
     )
 
+    # Wrap the embedding model with persistent caching
+    cached_embedding_model = CachedEmbeddings(
+        embedding_model=embedding_model,
+        model_name=str(model_path.resolve()),
+    )
+
+    logger.info("Embedding cache initialized successfully")
+    logger.info(
+        "Embedding batch size: %d",
+        EMBEDDING_BATCH_SIZE,
+    )
+
     logger.info(
         "Total embedding initialization time: %.2f seconds",
         time.perf_counter() - start,
     )
 
-    return embedding_model
+    return cached_embedding_model

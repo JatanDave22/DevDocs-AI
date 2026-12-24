@@ -19,3 +19,10 @@ simplify logics
 check which method is better
 shorten the code
 remove compress documents
+
+
+citation precision like just beacsue it is retrieved it does mean it is releveant
+
+recall 
+precision 
+accuracy

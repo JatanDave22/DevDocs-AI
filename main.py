@@ -10,6 +10,7 @@ from config import (
     DOCUMENTS_DIR,
     LLM_MODEL_NAME,
     LLM_TEMPERATURE,
+    STREAMING_ENABLED,
 )
 
 from embeddings import load_embedding_model
@@ -385,6 +386,7 @@ def display_evaluation(evaluation):
 
             for aspect in missing_aspects:
                 print(f"   - {aspect}")
+
         else:
             print("   No important missing aspects identified.")
 
@@ -425,6 +427,16 @@ def display_evaluation(evaluation):
             print("   No unsupported claims identified.")
 
     print("\n========================================")
+
+
+# --------------------------------------------------
+# Streaming callback
+# --------------------------------------------------
+
+def display_streamed_token(token):
+    """Print each generated LLM text chunk immediately."""
+
+    print(token, end="", flush=True)
 
 
 # --------------------------------------------------
@@ -481,15 +493,31 @@ def main():
             logger.info("Processing user question")
 
             try:
+                print("\n========== Answer ==========")
+
+                # Track whether any streamed tokens were displayed
+                streaming_state = {"started": False}
+
+                def stream_callback(token):
+                    streaming_state["started"] = True
+                    display_streamed_token(token)
+
                 result = ask_question(
                     query=query,
                     retriever=retriever,
                     llm=llm,
                     prompt_template=prompt_template,
+                    stream_callback=(
+                        stream_callback if STREAMING_ENABLED else None
+                    ),
                 )
 
-                print("\n========== Answer ==========")
-                print(result["answer"])
+                # Print the complete answer only when no tokens were streamed.
+                # This also handles empty queries and retrieval failures.
+                if not streaming_state["started"]:
+                    print(result["answer"])
+                else:
+                    print()
 
                 display_sources(result["sources"])
 

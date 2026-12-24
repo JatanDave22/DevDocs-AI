@@ -9,7 +9,8 @@ from evaluation import (
     evaluate_answer_relevance,
     evaluate_faithfulness,
 )
-from config import MAX_CONTEXT_TOKENS
+
+from config import MAX_CONTEXT_TOKENS, STREAMING_ENABLED
 
 from core.exceptions import RetrievalError
 
@@ -292,6 +293,29 @@ def _extract_response_text(response):
     return str(content).strip()
 
 
+def _extract_chunk_text(chunk):
+    """Extract generated text from a streamed LLM chunk."""
+
+    content = (
+        chunk.content
+        if hasattr(chunk, "content")
+        else chunk
+    )
+
+    if isinstance(content, str):
+        return content
+
+    if isinstance(content, list):
+        return "".join(
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+        )
+
+    return ""
+
+
 # --------------------------------------------------
 # Response validation
 # --------------------------------------------------
@@ -316,6 +340,45 @@ def _validate_response(answer):
 
 
 # --------------------------------------------------
+# LLM answer generation
+# --------------------------------------------------
+
+def _generate_answer(prompt, llm, stream_callback=None):
+    """
+    Generate an answer using streaming or normal invocation.
+
+    Streamed chunks are collected into a complete answer.
+    An optional callback receives each generated text chunk.
+    """
+
+    if not STREAMING_ENABLED:
+
+        response = llm.invoke(prompt)
+        return _extract_response_text(response)
+
+    logger.info("Starting LLM streaming")
+
+    answer_parts = []
+
+    for chunk in llm.stream(prompt):
+
+        token = _extract_chunk_text(chunk)
+
+        if token:
+
+            answer_parts.append(token)
+
+            if stream_callback is not None:
+                stream_callback(token)
+
+    answer = "".join(answer_parts).strip()
+
+    logger.info("LLM streaming completed")
+
+    return answer
+
+
+# --------------------------------------------------
 # Main RAG question-answering pipeline
 # --------------------------------------------------
 
@@ -325,10 +388,13 @@ def ask_question(
     llm,
     prompt_template,
     metadata_filter=None,
+    stream_callback=None,
 ):
     """
     Retrieve relevant context, generate a grounded answer,
     evaluate the result and return source references.
+
+    stream_callback optionally receives generated text chunks.
     """
 
     if not isinstance(query, str) or not query.strip():
@@ -410,9 +476,11 @@ def ask_question(
 
         # Step 6: Generate grounded answer
 
-        response = llm.invoke(prompt)
-
-        answer = _extract_response_text(response)
+        answer = _generate_answer(
+            prompt,
+            llm,
+            stream_callback=stream_callback,
+        )
 
         # Step 7: Validate generated response
 

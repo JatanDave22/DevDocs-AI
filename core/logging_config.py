@@ -13,6 +13,7 @@ LOG_FILE = LOG_DIR / "devdocs.log"
 
 
 def setup_logging():
+
     logging.basicConfig(
         level=logging.INFO,
 
@@ -25,3 +26,17 @@ def setup_logging():
 
         force=True
     )
+
+    # Suppress unnecessary third-party INFO logs
+    noisy_loggers = [
+        "httpx",
+        "httpcore",
+        "httpx2",
+        "sentence_transformers",
+        "transformers",
+        "huggingface_hub",
+        "urllib3",
+    ]
+
+    for logger_name in noisy_loggers:
+        logging.getLogger(logger_name).setLevel(logging.WARNING)
