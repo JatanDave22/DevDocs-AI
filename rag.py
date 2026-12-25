@@ -2,6 +2,12 @@
 import logging
 
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import (
+    RunnableLambda,
+    RunnablePassthrough,
+    RunnableBranch,
+)
 
 from retrieval import retrieve_documents
 from evaluation import (
@@ -11,7 +17,6 @@ from evaluation import (
 )
 
 from config import MAX_CONTEXT_TOKENS, STREAMING_ENABLED
-
 from core.exceptions import RetrievalError
 
 
@@ -149,7 +154,7 @@ Answer:
 
 
 # --------------------------------------------------
-# Source reference handling
+# Source references
 # --------------------------------------------------
 
 def _get_document_reference(metadata):
@@ -178,72 +183,8 @@ def _get_document_reference(metadata):
     return "Reference unavailable"
 
 
-# --------------------------------------------------
-# Context construction
-# --------------------------------------------------
-
-def _build_context(documents):
-    """Build context from retrieved document chunks."""
-
-    context_parts = []
-
-    for i, document in enumerate(documents, start=1):
-
-        metadata = document.metadata
-
-        filename = metadata.get(
-            "source_file",
-            metadata.get("source", "Unknown document"),
-        )
-
-        reference = _get_document_reference(metadata)
-
-        context_parts.append(
-            f"Chunk {i}\n"
-            f"Source: {filename}\n"
-            f"Reference: {reference}\n"
-            f"Content:\n{document.page_content}\n"
-        )
-
-    return "\n---\n".join(context_parts)
-
-
-def _manage_context_tokens(documents):
-    """
-    Limit the context using an approximate token budget.
-
-    Approximately 4 characters are treated as one token.
-    """
-
-    max_characters = MAX_CONTEXT_TOKENS * 4
-
-    selected_documents = []
-    current_context = ""
-
-    for document in documents:
-
-        candidate_documents = selected_documents + [document]
-        candidate_context = _build_context(candidate_documents)
-
-        if len(candidate_context) > max_characters:
-            logger.warning(
-                "Context token budget reached. "
-                "Remaining retrieved chunks were excluded."
-            )
-            break
-
-        selected_documents.append(document)
-        current_context = candidate_context
-
-    return selected_documents, current_context
-
-
-# --------------------------------------------------
-# Source collection
-# --------------------------------------------------
-
 def _collect_sources(documents):
-    """Collect unique source filenames and their references."""
+    """Collect unique source filenames and references."""
 
     sources = []
     seen = set()
@@ -275,45 +216,170 @@ def _collect_sources(documents):
 
 
 # --------------------------------------------------
-# Response extraction
+# Context preparation
 # --------------------------------------------------
 
-def _extract_response_text(response):
-    """Extract text from an LLM response."""
+def _build_context(documents):
+    """Build context from retrieved document chunks."""
 
-    content = (
-        response.content
-        if hasattr(response, "content")
-        else response
-    )
+    context_parts = []
 
-    if isinstance(content, str):
-        return content.strip()
+    for i, document in enumerate(documents, start=1):
 
-    return str(content).strip()
+        metadata = document.metadata
 
-
-def _extract_chunk_text(chunk):
-    """Extract generated text from a streamed LLM chunk."""
-
-    content = (
-        chunk.content
-        if hasattr(chunk, "content")
-        else chunk
-    )
-
-    if isinstance(content, str):
-        return content
-
-    if isinstance(content, list):
-        return "".join(
-            block.get("text", "")
-            for block in content
-            if isinstance(block, dict)
-            and block.get("type") == "text"
+        filename = metadata.get(
+            "source_file",
+            metadata.get("source", "Unknown document"),
         )
 
-    return ""
+        reference = _get_document_reference(metadata)
+
+        context_parts.append(
+            f"Chunk {i}\n"
+            f"Source: {filename}\n"
+            f"Reference: {reference}\n"
+            f"Content:\n{document.page_content}\n"
+        )
+
+    return "\n---\n".join(context_parts)
+
+
+def _prepare_context(documents):
+    """Limit retrieved documents using the context token budget."""
+
+    max_characters = MAX_CONTEXT_TOKENS * 4
+
+    selected_documents = []
+
+    for document in documents:
+
+        candidate = selected_documents + [document]
+
+        if len(_build_context(candidate)) > max_characters:
+
+            logger.warning(
+                "Context token budget reached. "
+                "Remaining chunks were excluded."
+            )
+
+            break
+
+        selected_documents.append(document)
+
+    return selected_documents, _build_context(selected_documents)
+
+
+# --------------------------------------------------
+# LCEL RAG chain
+# --------------------------------------------------
+
+def create_rag_chain(
+    retriever,
+    prompt_template,
+    llm,
+    metadata_filter=None,
+):
+    """
+    Create the complete LCEL RAG pipeline.
+
+    Question -> Retrieval -> Context -> Prompt -> LLM -> String
+    """
+
+    def retrieve_and_prepare(inputs):
+
+        query = inputs["question"]
+
+        documents = retrieve_documents(
+            retriever,
+            query,
+            metadata_filter=metadata_filter,
+        )
+
+        documents, context = _prepare_context(documents)
+
+        return {
+            "question": query,
+            "documents": documents,
+            "context": context,
+            "sources": _collect_sources(documents),
+        }
+
+    # Retrieve documents and prepare context.
+    retrieval_chain = RunnableLambda(retrieve_and_prepare)
+
+    # Generate an answer only when documents are available.
+    answer_chain = RunnableBranch(
+        (
+            lambda inputs: not inputs["documents"],
+            RunnablePassthrough.assign(
+                answer=RunnableLambda(lambda _: "")
+            ),
+        ),
+        RunnablePassthrough.assign(
+            answer=(
+                RunnableLambda(
+                    lambda inputs: {
+                        "context": inputs["context"],
+                        "question": inputs["question"],
+                    }
+                )
+                | prompt_template
+                | llm
+                | StrOutputParser()
+            )
+        ),
+    )
+
+    return retrieval_chain | answer_chain
+
+
+# --------------------------------------------------
+# Answer generation
+# --------------------------------------------------
+
+def _generate_answer(
+    rag_chain,
+    query,
+    stream_callback=None,
+):
+    """Run the LCEL chain with optional streaming."""
+
+    inputs = {"question": query}
+
+    if not STREAMING_ENABLED:
+        result = rag_chain.invoke(inputs)
+        return result["answer"], result
+
+    logger.info("Starting LCEL RAG streaming")
+
+    answer_parts = []
+    result_data = {}
+
+    for chunk in rag_chain.stream(inputs):
+
+        # Collect retrieval and context information.
+        for key in ("question", "documents", "context", "sources"):
+            if key in chunk:
+                result_data[key] = chunk[key]
+
+        # Collect generated answer text.
+        token = chunk.get("answer", "")
+
+        if isinstance(token, str) and token:
+
+            answer_parts.append(token)
+
+            if stream_callback:
+                stream_callback(token)
+
+    answer = "".join(answer_parts).strip()
+
+    result_data["answer"] = answer
+
+    logger.info("LCEL RAG streaming completed")
+
+    return answer, result_data
 
 
 # --------------------------------------------------
@@ -321,65 +387,19 @@ def _extract_chunk_text(chunk):
 # --------------------------------------------------
 
 def _validate_response(answer):
-    """Perform basic validation of the generated answer."""
+    """Validate the generated answer."""
 
-    if not isinstance(answer, str):
+    if not isinstance(answer, str) or not answer.strip():
         return False
 
-    if not answer.strip():
-        return False
-
-    if answer.strip().lower() in (
-        "none",
-        "null",
-        "n/a",
-    ):
+    if answer.strip().lower() in ("none", "null", "n/a"):
         return False
 
     return True
 
 
 # --------------------------------------------------
-# LLM answer generation
-# --------------------------------------------------
-
-def _generate_answer(prompt, llm, stream_callback=None):
-    """
-    Generate an answer using streaming or normal invocation.
-
-    Streamed chunks are collected into a complete answer.
-    An optional callback receives each generated text chunk.
-    """
-
-    if not STREAMING_ENABLED:
-
-        response = llm.invoke(prompt)
-        return _extract_response_text(response)
-
-    logger.info("Starting LLM streaming")
-
-    answer_parts = []
-
-    for chunk in llm.stream(prompt):
-
-        token = _extract_chunk_text(chunk)
-
-        if token:
-
-            answer_parts.append(token)
-
-            if stream_callback is not None:
-                stream_callback(token)
-
-    answer = "".join(answer_parts).strip()
-
-    logger.info("LLM streaming completed")
-
-    return answer
-
-
-# --------------------------------------------------
-# Main RAG question-answering pipeline
+# Main RAG pipeline
 # --------------------------------------------------
 
 def ask_question(
@@ -390,12 +410,7 @@ def ask_question(
     metadata_filter=None,
     stream_callback=None,
 ):
-    """
-    Retrieve relevant context, generate a grounded answer,
-    evaluate the result and return source references.
-
-    stream_callback optionally receives generated text chunks.
-    """
+    """Run the RAG pipeline and return answer, sources and evaluations."""
 
     if not isinstance(query, str) or not query.strip():
 
@@ -411,17 +426,27 @@ def ask_question(
 
         logger.info("Processing RAG question")
 
-        # Step 1: Retrieve relevant documents
-
-        documents = retrieve_documents(
+        # 1. Create LCEL chain.
+        rag_chain = create_rag_chain(
             retriever,
-            query,
-            metadata_filter=metadata_filter,
+            prompt_template,
+            llm,
+            metadata_filter,
         )
 
-        if not documents:
+        # 2. Retrieve documents and generate answer.
+        answer, result = _generate_answer(
+            rag_chain,
+            query,
+            stream_callback,
+        )
 
-            logger.info("No relevant documents found")
+        documents = result["documents"]
+        context = result["context"]
+        sources = result["sources"]
+
+        # 3. Handle missing documents.
+        if not documents:
 
             return {
                 "answer": (
@@ -432,61 +457,15 @@ def ask_question(
                 "evaluation": None,
             }
 
-        # Step 2: Evaluate retrieval relevance
-
+        # 4. Evaluate retrieval relevance.
         retrieval_evaluation = evaluate_retrieval(
             query,
             documents,
             llm,
         )
 
-        # Step 3: Manage context token budget
-
-        documents, context = _manage_context_tokens(documents)
-
-        if not documents:
-
-            logger.warning(
-                "No retrieved documents fit within the context budget"
-            )
-
-            return {
-                "answer": (
-                    "The retrieved documentation exceeds "
-                    "the available context budget."
-                ),
-                "sources": [],
-                "evaluation": {
-                    "retrieval_relevance": retrieval_evaluation,
-                    "answer_relevance": None,
-                    "faithfulness": None,
-                },
-            }
-
-        # Step 4: Collect source information
-
-        sources = _collect_sources(documents)
-
-        # Step 5: Create prompt
-
-        prompt = prompt_template.invoke({
-            "context": context,
-            "question": query,
-        })
-
-        # Step 6: Generate grounded answer
-
-        answer = _generate_answer(
-            prompt,
-            llm,
-            stream_callback=stream_callback,
-        )
-
-        # Step 7: Validate generated response
-
+        # 5. Validate answer.
         if not _validate_response(answer):
-
-            logger.warning("LLM returned an invalid or empty answer")
 
             return {
                 "answer": (
@@ -501,16 +480,14 @@ def ask_question(
                 },
             }
 
-        # Step 8: Evaluate answer relevance
-
+        # 6. Evaluate answer relevance.
         answer_relevance = evaluate_answer_relevance(
             query,
             answer,
             llm,
         )
 
-        # Step 9: Evaluate faithfulness
-
+        # 7. Evaluate faithfulness.
         faithfulness = evaluate_faithfulness(
             answer,
             context,
